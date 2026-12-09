@@ -1,0 +1,9 @@
+build/
+*.o
+*.so
+*.exe
+config/
+rms/
+/out
+/.idea
+/*.iml

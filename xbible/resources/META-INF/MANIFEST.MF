@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+MIDlet-Name: XBible
+MIDlet-Version: 1.0.0
+MIDlet-Vendor: frostEdson
+MIDlet-1: Bible, , com.frost.xbible.XBibleMIDlet
+MicroEdition-Configuration: CLDC-1.1
+MicroEdition-Profile: MIDP-2.0

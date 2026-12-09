@@ -1,0 +1,441 @@
+/*
+	This file is part of FreeJ2ME.
+
+	FreeJ2ME is free software: you can redistribute it and/or modify
+	it under the terms of the GNU General Public License as published by
+	the Free Software Foundation, either version 3 of the License, or
+	(at your option) any later version.
+
+	FreeJ2ME is distributed in the hope that it will be useful,
+	but WITHOUT ANY WARRANTY; without even the implied warranty of
+	MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+	GNU General Public License for more details.
+
+	You should have received a copy of the GNU General Public License
+	along with FreeJ2ME.  If not, see http://www.gnu.org/licenses/
+*/
+package org.recompile.mobile;
+
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+
+import javax.microedition.lcdui.Image;
+import javax.microedition.lcdui.Graphics;
+import javax.microedition.lcdui.game.Sprite;
+
+import javax.imageio.ImageIO;
+import java.awt.Graphics2D;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
+
+import javax.microedition.io.Connector;
+import com.nttdocomo.util.ScratchPadConnection;
+
+public class PlatformImage
+{
+	protected BufferedImage canvas;
+
+	protected int[] dataBuffer;
+
+	private boolean isMutable = false;
+
+	private boolean is2bpp = false; // SIEMENS: False = 1bpp, True = 2bpp
+
+	public BufferedImage getCanvas() { return canvas; }
+
+	public int[] getDataBuffer() { return dataBuffer; }
+
+	public void setCanvas(BufferedImage newCanvas) { canvas = newCanvas; }
+
+	/*
+	 * Previously these reused the same graphics object, but this lead to issues due
+	 * to the object potentially not being in its init state.
+	 *
+	 * Returning a new Graphics object for each call might use a bit more memory for
+	 * jars that request many of them without clearing, but should be very marginal.
+	 */
+	public Graphics getMIDPGraphics()
+	{
+		if(!isMutable()) { throw new IllegalStateException("Image is immutable, cannot access Graphics object"); }
+		return new Graphics(this);
+	}
+
+	/*
+	 * This actually returns an nttdocomo.opt.ui.Graphics2 instance internally, it's an extension of nttdocomo.ui.Graphics
+	 * containing all of its funcionality, and some I-Appli such as DoDonPachi try to cast this object into a Graphics2
+	 * forcefully, which WILL fail if the object returned here isn't actually a Graphics2.
+	 */
+	public com.nttdocomo.ui.Graphics getDoJaGraphics()
+	{
+		if(!isMutable()) { throw new IllegalStateException("Image is immutable, cannot access Graphics object"); }
+		return new com.nttdocomo.opt.ui.Graphics2(this);
+	}
+
+	public PlatformImage() { }
+
+	public PlatformImage(int Width, int Height)
+	{
+		// Create blank Image
+		if(Mobile.noAlphaOnBlankImages) { canvas = new BufferedImage(Width, Height, BufferedImage.TYPE_INT_RGB); }
+		else { canvas = new BufferedImage(Width, Height, BufferedImage.TYPE_INT_ARGB); }
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+
+		Arrays.fill(dataBuffer, 0xFFFFFFFF);
+
+		isMutable = true;
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(int Width, int Height, int ARGBcolor)
+	{
+		// Create Image with specific BG color
+		canvas = new BufferedImage(Width, Height, BufferedImage.TYPE_INT_ARGB);
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+
+		Arrays.fill(dataBuffer, ARGBcolor);
+
+		isMutable = true;
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(String name) throws IOException
+	{
+		// Create Image from resource name
+
+		BufferedImage image;
+
+		InputStream stream = null;
+		if(!Mobile.isDoJa)
+		{
+			Mobile.log(Mobile.LOG_DEBUG, PlatformImage.class.getPackage().getName() + "." + PlatformImage.class.getSimpleName() + ": " + "Image From Resource Name");
+			stream = Mobile.getPlatform().loader.getMIDletResourceAsStream(name);
+		}
+		else // DoJa often tries to load images from scratchpad when calling its image creation methods
+		{
+			if (name.startsWith("scratchpad:"))
+			{
+
+				try
+				{
+					Mobile.log(Mobile.LOG_DEBUG, PlatformImage.class.getPackage().getName() + "." + PlatformImage.class.getSimpleName() + ": " + "DoJa Image From Scratchpad");
+					ScratchPadConnection spConn = (ScratchPadConnection) Connector.open(name);
+					stream = ((ScratchPadConnection)spConn).openInputStream();
+				}
+				catch(Exception e) { Mobile.log(Mobile.LOG_DEBUG, PlatformImage.class.getPackage().getName() + "." + PlatformImage.class.getSimpleName() + ": " + "Failed to load DoJa Image From Scratchpad:" + e.getMessage()); }
+			}
+			else { stream = Mobile.getPlatform().loader.getMIDletResourceAsStream(name); }
+		}
+
+		if(stream == null) { throw new IOException("Can't load image from resource, as the returned image is null."); }
+		else
+		{
+			final byte[] rawData;
+			try { rawData = PNGUtility.readFully(stream); }
+			catch (IOException e) { throw new IOException("Failed to read image from resource:" + e.getMessage()); }
+
+			try { image = ImageIO.read(new ByteArrayInputStream(rawData)); }
+			catch (IOException e) { throw new IOException("Failed to read image from resource:" + e.getMessage()); }
+
+			if(image == null) { throw new IOException("Can't load image from resource, as the returned image is null."); }
+
+			// Older JREs ignore a PNG's tRNS chunk on gray/rgb images, so apply the color key ourselves if needed.
+			image = PNGUtility.applyTransparentColorKey(image, rawData);
+
+			if(image.getType() == BufferedImage.TYPE_INT_ARGB || image.getType() == BufferedImage.TYPE_INT_RGB) { canvas = image; }
+			else
+			{
+				canvas = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
+				canvas.getGraphics().drawImage(image, 0, 0, null);
+			}
+
+			dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+		}
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(InputStream stream) throws IOException
+	{
+		// Create Image from InputStream
+		Mobile.log(Mobile.LOG_DEBUG, PlatformImage.class.getPackage().getName() + "." + PlatformImage.class.getSimpleName() + ": " + "Image From Stream");
+		BufferedImage image;
+
+		final byte[] rawData;
+		try { rawData = PNGUtility.readFully(stream); }
+		catch (IOException e) { throw new IOException("Failed to read image from InputStream:" + e.getMessage()); }
+
+		try { image = ImageIO.read(new ByteArrayInputStream(rawData)); }
+		catch (IOException e) { throw new IOException("Failed to read image from InputStream:" + e.getMessage()); }
+
+		if(image == null) { throw new IOException("Can't load image from stream."); }
+
+		// Older JREs ignore a PNG's tRNS chunk on gray/rgb images, so apply the color key ourselves if needed.
+		image = PNGUtility.applyTransparentColorKey(image, rawData);
+
+		if(image.getType() == BufferedImage.TYPE_INT_ARGB || image.getType() == BufferedImage.TYPE_INT_RGB) { canvas = image; }
+		else
+		{
+			canvas = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
+			canvas.getGraphics().drawImage(image, 0, 0, null);
+		}
+
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(Image source)
+	{
+		// Create a copy from an LCDUI Image
+		if(source == null) { throw new NullPointerException("Can't load image, it is null."); }
+
+		// It's safe to assume that the source image will have the same type as the destination, so instead of drawImage we can just arraycopy the source to the destination
+		canvas = new BufferedImage(source.getWidth(), source.getHeight(), BufferedImage.TYPE_INT_ARGB);
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+		final int[] tempData = ((DataBufferInt) source.getCanvas().getRaster().getDataBuffer()).getData();
+
+		System.arraycopy(tempData, 0, dataBuffer, 0, tempData.length);
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(byte[] imageData, int imageOffset, int imageLength, boolean mutable) // DoJa also uses this one, creates mutable images like DirectGraphics
+	{
+		// Create Image from Byte Array Range (Data is PNG, JPG, etc.)
+		InputStream stream = new ByteArrayInputStream(imageData, imageOffset, imageLength);
+
+		BufferedImage image;
+
+		try { image = ImageIO.read(stream); }
+		catch (IOException e) { throw new IllegalArgumentException("Failed to read image from Byte Array." + e.getMessage()); }
+
+		if(image == null) { throw new IllegalArgumentException("Can't load image from byte array, as the returned image is null."); }
+
+		// Older JREs ignore a PNG's tRNS chunk on gray/rgb images, so apply the color key ourselves if needed.
+		image = PNGUtility.applyTransparentColorKey(image, imageData, imageOffset, imageLength);
+
+		if(image.getType() == BufferedImage.TYPE_INT_ARGB || image.getType() == BufferedImage.TYPE_INT_RGB) { canvas = image; }
+		else
+		{
+			canvas = new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_ARGB);
+			canvas.getGraphics().drawImage(image, 0, 0, null);
+		}
+
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+		isMutable = mutable;
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(int[] rgb, int Width, int Height, boolean processAlpha)
+	{
+		// createRGBImage (Data is ARGB pixel data)
+		canvas = new BufferedImage(Width, Height, BufferedImage.TYPE_INT_ARGB);
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+
+		for(int j = 0; j < Height; j++)
+		{
+			for(int i = 0; i < Width; i++)
+			{
+				dataBuffer[j*Width + i] = (processAlpha ? rgb[j*Width + i] : rgb[j*Width + i] | 0xFF000000);
+			}
+		}
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(Image image, int x, int y, int Width, int Height, int transform)
+	{
+		if(transform < Sprite.TRANS_NONE || transform > Sprite.TRANS_MIRROR_ROT90) { throw new IllegalArgumentException("Invalid transform"); }
+
+		boolean swap = (transform == Sprite.TRANS_ROT90 || 
+			transform == Sprite.TRANS_ROT270 || 
+			transform == Sprite.TRANS_MIRROR_ROT90 || 
+			transform == Sprite.TRANS_MIRROR_ROT270);
+		
+		canvas = new BufferedImage(swap ? Height : Width, swap ? Width : Height,
+			BufferedImage.TYPE_INT_ARGB);
+
+		this.isMutable = true;
+		this.getMIDPGraphics().drawRegion(image, x, y, Width, Height, transform, 0, 0, 0);
+		this.isMutable = false;
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	// These constructors and methods are exclusive to DoJa's Image classes
+	public PlatformImage(com.nttdocomo.ui.Image source)
+	{
+		// Create a copy from a DoJa Image
+		if(source == null) { throw new NullPointerException("Can't load image, it is null."); }
+
+		// It's safe to assume that the source image will have the same type as the destination, so instead of drawImage we can just arraycopy the source to the destination
+		canvas = new BufferedImage(source.getWidth(), source.getHeight(), BufferedImage.TYPE_INT_ARGB);
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+		final int[] tempData = ((DataBufferInt) source.getCanvas().getRaster().getDataBuffer()).getData();
+
+		System.arraycopy(tempData, 0, dataBuffer, 0, tempData.length);
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	public PlatformImage(int Width, int Height, int[] data, int off)
+	{
+		// Create DoJa image from int array starting from a given offset
+		canvas = new BufferedImage(Width, Height, BufferedImage.TYPE_INT_ARGB);
+
+		dataBuffer = ((DataBufferInt) canvas.getRaster().getDataBuffer()).getData();
+		System.arraycopy(data, off, dataBuffer, 0, Width * Height);
+
+		isMutable = true;
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(this.getCanvas(), null, ""); }
+		Mobile.addImageReference(this);
+	}
+
+	// Siemens methods
+	public void set2Bpp(boolean bpp) { this.is2bpp = bpp; }
+
+	public boolean is2Bpp() { return is2bpp; }
+
+	public void setMutable(boolean mutable) { isMutable = mutable; }
+
+	// Common methods
+	public int getWidth() { return canvas.getWidth(); }
+
+	public int getHeight() { return canvas.getHeight(); }
+
+	public void getRGB(int[] rgbData, int offset, int scanlength, int x, int y, int width, int height)
+	{
+		if (width <= 0 || height <= 0) { return; } // No pixels to copy
+
+		if (rgbData == null) { throw new NullPointerException("Can't use getRGB, as the returned image is null."); }
+		if (x < 0 || y < 0 || x + width > canvas.getWidth() || y + height > canvas.getHeight())
+		{
+			throw new IllegalArgumentException("getRGB Requested area exceeds bounds of the image");
+		}
+		if (Math.abs(scanlength) < width)
+		{
+			throw new IllegalArgumentException("scanlength must be >= width");
+		}
+
+		int minIdx = offset;
+		int maxIdx = offset + (height - 1) * scanlength + width - 1;
+
+		if (scanlength < 0)
+		{
+			minIdx = offset + (height - 1) * scanlength;
+			maxIdx = offset + width - 1;
+		}
+
+		if (minIdx < 0 || maxIdx >= rgbData.length)
+		{
+			throw new ArrayIndexOutOfBoundsException("rgbData array is too small or offset/scanlength is out of bounds");
+		}
+
+		// Copy the data into rgbData, taking scanlength into account
+		for (int row = 0; row < height; row++)
+		{
+			int sourceIndex = (y + row) * canvas.getWidth() + x;
+			int destIndex = offset + row * scanlength;
+
+			System.arraycopy(dataBuffer, sourceIndex, rgbData, destIndex, width);
+		}
+	}
+
+	public int getARGB(int x, int y)
+	{
+		if (x < 0 || y < 0 || x >= canvas.getWidth() || y >= canvas.getHeight())
+		{
+			throw new IllegalArgumentException("Requested area exceeds bounds of the image");
+		}
+
+		// Get the raw pixel data array directly from the canvas dataBuffer
+		return dataBuffer[y * canvas.getWidth() + x];
+	}
+
+	public int getPixel(int x, int y) { return getARGB(x, y); }
+
+	public void setPixel(int x, int y, int color)
+	{
+		if (x < 0 || y < 0 || x >= canvas.getWidth() || y >= canvas.getHeight())
+		{
+			throw new IllegalArgumentException("Requested area exceeds bounds of the image");
+		}
+
+		// Get the raw pixel data array directly from the canvas
+		dataBuffer[y * canvas.getWidth() + x] = color;
+	}
+
+	public boolean isMutable() { return isMutable; }
+
+	public static BufferedImage scaleImage(BufferedImage originalImage, int desiredWidth, int desiredHeight)
+	{
+		// Create a new image to draw the scaled version to fit on screen
+		BufferedImage scaledImage = new BufferedImage(desiredWidth != 0 ? desiredWidth : originalImage.getWidth(), desiredHeight != 0 ? desiredHeight : originalImage.getHeight(), BufferedImage.TYPE_INT_ARGB);
+		Graphics2D gc = scaledImage.createGraphics();
+		gc.drawImage(originalImage, 0, 0, desiredWidth != 0 ? desiredWidth : originalImage.getWidth(), desiredHeight != 0 ? desiredHeight : originalImage.getHeight(), null);
+		gc.dispose();
+
+		if(Mobile.dumpGraphicsObjects) { dumpImage(scaledImage, null, "_scaled"); }
+		
+		return scaledImage;
+	}
+
+	public static void dumpImage(BufferedImage image, String path, String append)
+	{
+		try
+		{
+			String imageMD5 = generateMD5Hash(image);
+			String dumpPath = javax.microedition.io.file.FileSystemRegistry.SYSTEM_ROOT +
+				"FreeJ2MEDumps" + File.separatorChar + "Image" + (path != null ? path : File.separatorChar + Mobile.getPlatform().loader.suitename + File.separatorChar);
+			File dumpFile = new File(dumpPath);
+
+			if (!dumpFile.isDirectory()) { dumpFile.mkdirs(); }
+
+			dumpPath = dumpPath + "Image_" + imageMD5 + append + ".png";
+
+			dumpFile = new File(dumpPath);
+			if(dumpFile.exists()) { return; } // Don't overwrite an image that already exists
+			ImageIO.write(image, "png", dumpFile);
+			System.out.println("Image saved successfully: " + dumpPath);
+		}
+		catch (IOException e) { Mobile.log(Mobile.LOG_ERROR, PlatformImage.class.getPackage().getName() + "." + PlatformImage.class.getSimpleName() + ": " + "Failed to save image file: " + e.getMessage()); }
+	}
+
+	private static String generateMD5Hash(BufferedImage image)
+	{
+		try
+		{
+			ByteArrayOutputStream baos = new ByteArrayOutputStream();
+			ImageIO.write(image, "png", baos);
+			byte[] imageBytes = baos.toByteArray();
+
+			MessageDigest md = MessageDigest.getInstance("MD5");
+			byte[] hashBytes = md.digest(imageBytes);
+
+			StringBuilder sb = new StringBuilder();
+			for (byte b : hashBytes) { sb.append(String.format("%02x", b)); }
+
+			return sb.toString();
+		}
+		catch (Exception e)
+		{
+			Mobile.log(Mobile.LOG_ERROR, PlatformImage.class.getPackage().getName() + "." + PlatformImage.class.getSimpleName() + ": " + "Could not generate MD5 Hash for data: " + e.getMessage());
+			return null;
+		}
+	}
+}
